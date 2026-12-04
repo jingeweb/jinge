@@ -159,6 +159,7 @@ export function PathWatcher(
   target: ViewModel,
   path: PropertyPathItem[],
   deep = false,
+  fixedPath = false,
 ): ViewWatcher {
   let val = getValueByPath(target, path);
 
@@ -173,6 +174,7 @@ export function PathWatcher(
         },
         path,
         deep,
+        fixedPath,
       )
     : undefined;
 

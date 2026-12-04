@@ -1,3 +1,5 @@
+import type { ViewModel } from '../vm/core';
+
 import { type FC } from '../jsx';
 import {
   type AnyFn,
@@ -9,6 +11,7 @@ import {
   isObject,
   throwErr,
 } from '../util';
+import { retireProps } from '../vm/relations';
 import {
   COMPONENT_STATE_DESTROIED,
   COMPONENT_STATE_INITIALIZE,
@@ -41,7 +44,10 @@ export function isComponent(v: unknown): v is ComponentHost {
   return !!(v as Record<symbol, unknown>)[__];
 }
 
+const OWNED_PROPS = Symbol('owned props');
+
 export class ComponentHost {
+  declare [OWNED_PROPS]?: ViewModel;
   /**
    * 用于判定是否是 Component 的属性。比 instanceof 要快很多。https://jsperf.app/bufamo
    */
@@ -225,6 +231,10 @@ export function destroyComponent(target: ComponentHost, removeDOM = true) {
   if (target[REFS]) {
     target[REFS].length = 0;
   }
+  if (target[OWNED_PROPS]) {
+    retireProps(target[OWNED_PROPS]);
+    target[OWNED_PROPS] = undefined;
+  }
   target[STATE] = COMPONENT_STATE_DESTROIED;
   target[CONTEXT] = undefined;
 }
@@ -265,7 +275,13 @@ export function setComponentContext(
   context[key] = value;
 }
 
-export function renderFunctionComponent<T extends FC>(host: ComponentHost, fc: T, attrs?: any) {
+export function renderFunctionComponent<T extends FC>(
+  host: ComponentHost,
+  fc: T,
+  attrs?: any,
+  ownsProps = false,
+) {
+  if (ownsProps) host[OWNED_PROPS] = attrs;
   // BEGIN_DROP_IN_PRODUCTION
   // 注意必须从 window 上取 __JINGE_HMR__，不要直接 import from '../hmr'，因为要解偶代码依赖，防止 hmr 相关代码被打包到产物中。
 
@@ -332,7 +348,13 @@ export function replaceRenderFunctionComponent(
     host[ROOT_NODES].push($placeholder);
   }
 }
-export function renderSlotFunction(host: ComponentHost, slotFc: FC | undefined, attrs?: any) {
+export function renderSlotFunction(
+  host: ComponentHost,
+  slotFc: FC | undefined,
+  attrs?: any,
+  ownsProps = false,
+) {
+  if (ownsProps) host[OWNED_PROPS] = attrs;
   if (!slotFc) {
     // 插槽如果为空，直接返回空数组，不插入任何 DOM。当前版本插槽是单向的，不会响应变更后重新渲染。
     return [];

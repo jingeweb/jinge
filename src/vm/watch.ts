@@ -7,6 +7,7 @@ import {
   type ViewModel,
   isViewModel,
 } from './core';
+import { resumeProps, suspendUnusedProps } from './relations';
 
 export const VM_WATCHER_PATH = Symbol('PATH');
 export const VM_WATCHER_VALUE = Symbol('VALUE');
@@ -18,7 +19,12 @@ export type WatchHandler<T = any> = (
   oldValue: T | undefined,
   propertyPath?: PropertyPathItem[],
 ) => void;
+// Only paths privately owned by the caller can be indexed. Public path arrays
+// may change between writes and must continue through the full path matcher.
+const FIXED_ROOT = Symbol('FIXED_ROOT');
+
 export interface Watcher<T = any> {
+  [FIXED_ROOT]?: PropertyPathItem;
   [VM_RAW]?: ViewModel;
   [VM_WATCHER_PATH]?: PropertyPathItem[];
   [VM_WATCHER_VALUE]?: T;
@@ -31,6 +37,72 @@ export interface Watcher<T = any> {
      */
     p?: PropertyPathItem[] | null;
   };
+}
+
+// Keep small components on the ordinary Set. Large VMs build the index on
+// demand. An unknown path must always be checked; when both buckets match,
+// the original Set preserves callback registration order without a sorted merge.
+type RootKey = PropertyPathItem | undefined;
+type Bucket = Set<Watcher> | Watcher;
+
+class WatcherSet extends Set<Watcher> {
+  declare private groups?: Map<RootKey, Bucket> | { root: RootKey };
+
+  forChange(key?: PropertyPathItem): Bucket | undefined {
+    if (key === undefined || this.size < 32) return this;
+    if (!this.groups) {
+      const root = this.values().next().value![FIXED_ROOT];
+      this.groups = { root };
+      for (const watcher of this) {
+        if (watcher[FIXED_ROOT] !== root) {
+          const groups = new Map<RootKey, Bucket>();
+          for (const item of this) this.index(groups, item);
+          this.groups = groups;
+          break;
+        }
+      }
+    }
+    if (!(this.groups instanceof Map)) {
+      return this.groups.root === undefined || this.groups.root === key ? this : undefined;
+    }
+    const fixed = this.groups.get(key);
+    const dynamic = this.groups.get(undefined);
+    return fixed && dynamic ? this : (fixed ?? dynamic);
+  }
+
+  private index(groups: Map<RootKey, Bucket>, watcher: Watcher) {
+    const key = watcher[FIXED_ROOT];
+    const bucket = groups.get(key);
+    if (bucket instanceof Set) bucket.add(watcher);
+    else if (bucket && bucket !== watcher) groups.set(key, new Set([bucket, watcher]));
+    else groups.set(key, watcher);
+  }
+
+  override add(watcher: Watcher) {
+    if (this.groups instanceof Map) this.index(this.groups, watcher);
+    else if (this.groups && this.groups.root !== watcher[FIXED_ROOT]) this.groups = undefined;
+    return super.add(watcher);
+  }
+
+  override delete(watcher: Watcher) {
+    if (this.groups instanceof Map) {
+      const key = watcher[FIXED_ROOT];
+      const bucket = this.groups.get(key);
+      if (bucket instanceof Set) {
+        bucket.delete(watcher);
+        if (!bucket.size) this.groups.delete(key);
+        else if (bucket.size === 1) this.groups.set(key, bucket.values().next().value!);
+      } else if (bucket === watcher) this.groups.delete(key);
+    }
+    const deleted = super.delete(watcher);
+    if (this.size < 32) this.groups = undefined;
+    return deleted;
+  }
+
+  override clear() {
+    this.groups = undefined;
+    super.clear();
+  }
 }
 
 export function destoryWatcher(watcher: Watcher) {
@@ -66,13 +138,14 @@ export function watchPath(
   propertyPath?: PropertyPathItem[],
   deep?: boolean,
   immediate?: boolean,
+  fixedPath = false,
 ) {
   const val = propertyPath ? getValueByPath(vm, propertyPath) : vm;
 
   if (immediate) {
     handler(val, undefined);
   }
-  return isViewModel(vm) ? innerWatchPath(vm, val, handler, propertyPath, deep) : noopFn;
+  return isViewModel(vm) ? innerWatchPath(vm, val, handler, propertyPath, deep, fixedPath) : noopFn;
 }
 export function innerWatchPath(
   vm: ViewModel,
@@ -80,9 +153,10 @@ export function innerWatchPath(
   handler: WatchHandler,
   path?: PropertyPathItem[],
   deep?: boolean,
+  fixedPath = false,
 ) {
   let watchers = vm[VM_WATCHERS];
-  watchers ??= vm[VM_WATCHERS] = new Set();
+  watchers ??= vm[VM_WATCHERS] = new WatcherSet();
   const watcher: Watcher = {
     [VM_RAW]: vm,
     [VM_WATCHER_PATH]: path,
@@ -91,10 +165,14 @@ export function innerWatchPath(
     [VM_WATCHER_IS_DEEP]: !!deep,
     [VM_WATCHER_IMM]: { i: 0, p: undefined },
   };
+  if (fixedPath) watcher[FIXED_ROOT] = path?.[0];
   watchers.add(watcher);
+  if (watchers.size === 1) resumeProps(vm);
   return () => {
+    const target = watcher[VM_RAW];
     watchers.delete(watcher);
     destoryWatcher(watcher);
+    if (target && !watchers.size) suspendUnusedProps(target);
   };
 }
 export type UnwatchFn = () => void;
@@ -136,8 +214,75 @@ export function vmWatch(vm: any, propOrPathOrHanlder: any, optionsOrHandler?: an
       [propOrPathOrHanlder],
       options?.deep,
       options?.immediate,
+      true,
     );
   }
+}
+
+function notifyWatcher(watcher: Watcher, changedPath?: PropertyPathItem[]) {
+  const listener = watcher[VM_WATCHER_LISTENER];
+  const vm = watcher[VM_RAW];
+  if (!vm || !listener) {
+    // 如果 Watcher 已经被销毁，忽略
+    return;
+  }
+
+  const watchPath = watcher[VM_WATCHER_PATH];
+  if (!watchPath?.length) {
+    // 如果 watch 的 path 为空，说明是深度 watch 当前 ViewModel，直接触发 listener
+    const imm = watcher[VM_WATCHER_IMM];
+    if (imm.i > 0) clearImmediate(imm.i);
+    imm.i = setImmediate(() => {
+      listener(vm, vm, changedPath);
+    });
+    imm.p = null;
+    return;
+  }
+  const clen = changedPath?.length ?? 0;
+  // console.log('check', changedPath, watchPath);
+  // 不论是否是深度 watch，如果发生变化的 changedPath 是监听的 watchPath 的前缀，则监听的 watchPath 都可能发生变化，需要检测和触发 listener
+  let match =
+    clen === 0 ||
+    (clen <= watchPath.length && changedPath && !changedPath.some((v, i) => v !== watchPath[i]));
+  if (!match && watcher[VM_WATCHER_IS_DEEP]) {
+    // 如果是深度 watch，且监听 watchPath 是发生变化的 changedPath 的前缀，说明发生变化的是深度监听对象的子元素，需要触发 listener
+    if (clen > watchPath.length && changedPath && !watchPath.some((v, i) => changedPath[i] !== v)) {
+      match = true;
+    }
+  }
+  if (!match) {
+    return;
+  }
+
+  const imm = watcher[VM_WATCHER_IMM];
+  if (imm.i > 0) clearImmediate(imm.i);
+  // 在某次 tick 中，如果只发生一次变更，则变更的 changedPath 就是对外 emit change 时的路径。
+  // 但如果发生多次变更，会通过 setImmediate 来 debounce，只对外 emit  一次变更，
+  //   这种情况下，始终保存路径最短的一次 changedPath 最终向外传递。如果两个 changedPath 的路径长度一样，
+  //   则使用最先发生变更的 changedPath。
+  // Vue 的 watch 没有 changedPath 这个属性，因此业界没有可参考的标准方案。
+  // Jinge 框架引入 changedPath 是为了提供更精细化的数据变更监控，特别是在深度监听的场景下，以支撑 For 组件，以及其它可能的应用场景。
+  if (!changedPath) {
+    imm.p = null;
+  } else if (imm.p === undefined) {
+    imm.p = changedPath;
+  } else if (imm.p !== null && changedPath.length < imm.p.length) {
+    imm.p = changedPath;
+  }
+  imm.i = setImmediate(() => {
+    const deep = watcher[VM_WATCHER_IS_DEEP];
+    const oldValue = watcher[VM_WATCHER_VALUE];
+    const newValue = getValueByPath(vm, watchPath);
+    if (newValue !== oldValue) {
+      watcher[VM_WATCHER_VALUE] = newValue;
+    }
+    // 如果是深度监听，则不论新旧数据的引用是否相同，都触发向外传递消息。
+    if (deep || newValue !== oldValue) {
+      listener(newValue, oldValue, imm.p ?? undefined);
+    }
+    imm.i = 0;
+    imm.p = undefined;
+  });
 }
 
 function handleVmChange(
@@ -148,75 +293,12 @@ function handleVmChange(
   // 用数组栈记录当前通知链，遇到重复对象就停止，避免循环引用导致无限通知。
   // 只检查当前路径，保证共享对象经其他父路径的通知仍能正常传播。
   if (notifyingParents?.includes(vm)) return;
-  vm[VM_WATCHERS]?.forEach((watcher) => {
-    const listener = watcher[VM_WATCHER_LISTENER];
-    const vm = watcher[VM_RAW];
-    if (!vm || !listener) {
-      // 如果 Watcher 已经被销毁，忽略
-      return;
-    }
-
-    const watchPath = watcher[VM_WATCHER_PATH];
-    if (!watchPath?.length) {
-      // 如果 watch 的 path 为空，说明是深度 watch 当前 ViewModel，直接触发 listener
-      const imm = watcher[VM_WATCHER_IMM];
-      if (imm.i > 0) clearImmediate(imm.i);
-      imm.i = setImmediate(() => {
-        listener(vm, vm, changedPath);
-      });
-      imm.p = null;
-      return;
-    }
-    const clen = changedPath?.length ?? 0;
-    // console.log('check', changedPath, watchPath);
-    // 不论是否是深度 watch，如果发生变化的 changedPath 是监听的 watchPath 的前缀，则监听的 watchPath 都可能发生变化，需要检测和触发 listener
-    let match =
-      clen === 0 ||
-      (clen <= watchPath.length && changedPath && !changedPath.some((v, i) => v !== watchPath[i]));
-    if (!match && watcher[VM_WATCHER_IS_DEEP]) {
-      // 如果是深度 watch，且监听 watchPath 是发生变化的 changedPath 的前缀，说明发生变化的是深度监听对象的子元素，需要触发 listener
-      if (
-        clen > watchPath.length &&
-        changedPath &&
-        !watchPath.some((v, i) => changedPath[i] !== v)
-      ) {
-        match = true;
-      }
-    }
-    if (!match) {
-      return;
-    }
-
-    const imm = watcher[VM_WATCHER_IMM];
-    if (imm.i > 0) clearImmediate(imm.i);
-    // 在某次 tick 中，如果只发生一次变更，则变更的 changedPath 就是对外 emit change 时的路径。
-    // 但如果发生多次变更，会通过 setImmediate 来 debounce，只对外 emit  一次变更，
-    //   这种情况下，始终保存路径最短的一次 changedPath 最终向外传递。如果两个 changedPath 的路径长度一样，
-    //   则使用最先发生变更的 changedPath。
-    // Vue 的 watch 没有 changedPath 这个属性，因此业界没有可参考的标准方案。
-    // Jinge 框架引入 changedPath 是为了提供更精细化的数据变更监控，特别是在深度监听的场景下，以支撑 For 组件，以及其它可能的应用场景。
-    if (!changedPath) {
-      imm.p = null;
-    } else if (imm.p === undefined) {
-      imm.p = changedPath;
-    } else if (imm.p !== null && changedPath.length < imm.p.length) {
-      imm.p = changedPath;
-    }
-    imm.i = setImmediate(() => {
-      const deep = watcher[VM_WATCHER_IS_DEEP];
-      const oldValue = watcher[VM_WATCHER_VALUE];
-      const newValue = getValueByPath(vm, watchPath);
-      if (newValue !== oldValue) {
-        watcher[VM_WATCHER_VALUE] = newValue;
-      }
-      // 如果是深度监听，则不论新旧数据的引用是否相同，都触发向外传递消息。
-      if (deep || newValue !== oldValue) {
-        listener(newValue, oldValue, imm.p ?? undefined);
-      }
-      imm.i = 0;
-      imm.p = undefined;
-    });
-  });
+  const watchers = vm[VM_WATCHERS];
+  const candidates =
+    watchers instanceof WatcherSet ? watchers.forChange(changedPath?.[0]) : watchers;
+  if (candidates instanceof Set)
+    candidates.forEach((watcher) => notifyWatcher(watcher, changedPath));
+  else if (candidates) notifyWatcher(candidates, changedPath);
   const parents = vm[VM_PARENTS];
   if (!parents?.size) return;
   const path = notifyingParents ?? [];

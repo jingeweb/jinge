@@ -1,3 +1,5 @@
+import { removeParent } from './relations';
+export { addParent, removeParent } from './relations';
 import { type AnyObj, isArray, isObject } from '../util';
 import { type Watcher, destoryWatcher } from './watch';
 
@@ -72,25 +74,6 @@ export function isViewModel<T extends object = AnyObj>(v: unknown): v is ViewMod
 
 export function shouldBeVm(v: unknown): v is ViewModel {
   return isObject(v) && !isInnerObj(v) && !v[VM_IGNORED];
-}
-
-export function addParent(child: ViewModel, parent: ViewModel, property: PropertyPathItem) {
-  let map = child[VM_PARENTS];
-  map ??= child[VM_PARENTS] = new Map();
-  let set = map.get(parent);
-  if (!set) {
-    map.set(parent, (set = new Set()));
-  }
-  set.add(property);
-}
-
-export function removeParent(child: ViewModel, parent: ViewModel, property: PropertyPathItem) {
-  const ps = child[VM_PARENTS];
-  if (!ps) return;
-  const p = ps.get(parent);
-  if (!p) return;
-  p.delete(property);
-  if (!p.size) ps.delete(parent);
 }
 
 export function destroyViewModelCore(vm: ViewModel) {

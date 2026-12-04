@@ -15,15 +15,63 @@ import { vm } from '../../vm';
 import { type EachVm, type ForEach, KEY_DATA, type Key, type KeyFn, type KeyMap } from './common';
 import { renderItems } from './render';
 
-function loopMoveRootDOMToFrag(el: ComponentHost, frag: DocumentFragment) {
-  el[ROOT_NODES].forEach((c) => {
-    if (isComponent(c)) {
-      loopMoveRootDOMToFrag(c, frag);
-    } else {
-      frag.appendChild(c);
-    }
-  });
+// An intermediate fragment disconnects the row and can cancel a live CSS
+// transition. Move each root in order while preserving its connected state.
+function moveRoots(
+  el: ComponentHost,
+  target: Element | DocumentFragment,
+  anchor: Node | null,
+  atomic: boolean,
+) {
+  for (const root of el[ROOT_NODES]) {
+    if (isComponent(root)) moveRoots(root, target, anchor, atomic);
+    else if (atomic && root.parentNode === target) target.moveBefore(root, anchor);
+    else if (atomic) target.insertBefore(root, anchor);
+    else target.appendChild(root);
+  }
 }
+
+function moveRow(el: ComponentHost, parent: Node, anchor: Node | null) {
+  const target = parent as Element | DocumentFragment;
+  if (typeof target.moveBefore === 'function') moveRoots(el, target, anchor, true);
+  else {
+    const fragment = createFragment();
+    moveRoots(el, fragment, null, false);
+    insertBefore(parent, fragment, anchor);
+  }
+}
+// Return new positions of rows that can remain in the DOM, in ascending order.
+function stationaryRows(order: number[]) {
+  const tails: number[] = [];
+  const previous: number[] = [];
+  for (let i = 0; i < order.length; i++) {
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (order[tails[mid]] < order[i]) low = mid + 1;
+      else high = mid;
+    }
+    previous[i] = low ? tails[low - 1] : -1;
+    tails[low] = i;
+  }
+  let cursor = tails[tails.length - 1];
+  for (let i = tails.length - 1; i >= 0; i--) {
+    tails[i] = cursor;
+    cursor = previous[cursor];
+  }
+  return tails;
+}
+
+// Detaching a row can blur its input. Preserve the established move order
+// during editing, including when the list lives in a shadow root.
+function hasFocusedChild(comp: ComponentHost) {
+  const first = getFirstDOM(comp);
+  const active = (first.getRootNode() as Document | ShadowRoot).activeElement;
+  const parent = first.parentNode;
+  return active && active !== parent && parent?.contains(active);
+}
+
 export function updateWithKey<T>(
   comp: ComponentHost,
   itemRenderFn: FC,
@@ -39,19 +87,36 @@ export function updateWithKey<T>(
   let pi = 0;
   let pe: Node | null = getFirstDOM(comp);
   const $parent = pe?.parentNode as Node;
+  // Buffer old positions only after a divergence in a possible permutation.
+  // A new key ends the permutation and restores the forward cursor before mount hooks run.
+  let permutation = newLen === roots.length && keys.size === newLen;
+  let order: number[] | undefined;
+  function placeForward(row: ForEach<T>, oldIndex: number) {
+    if (oldIndex < pi) moveRow(row, $parent, pe);
+    else {
+      pi = oldIndex;
+      pe = getLastDOM(row).nextSibling;
+    }
+  }
   for (let i = 0; i < newLen; i++) {
     const item = data[i];
     const newKey = keyFn(item, i);
     newKeys.set(newKey, i);
     const oldIdx = keys.get(newKey);
     if (oldIdx === undefined) {
+      permutation = false;
+      if (order) {
+        const start = i - order.length;
+        for (let j = 0; j < order.length; j++) placeForward(newRoots[start + j], order[j]);
+        order = undefined;
+      }
       // 没有匹配的旧的 key，创建新的组件。
       // const el = newComponentWithDefaultSlot(comp[CONTEXT]) as ForEach<T>;
       const el = new ComponentHost(comp[CONTEXT]) as ForEach<T>;
       const each: EachVm<T> = vm({ data: item, index: i, key: newKey });
       el[KEY_DATA] = each;
       newRoots.push(el);
-      const doms = renderSlotFunction(el, itemRenderFn, each);
+      const doms = renderSlotFunction(el, itemRenderFn, each, true);
       insertBefore($parent, doms.length > 1 ? createFragment(doms) : doms[0], pe);
       handleRenderDone(el);
       // console.log('append', pe, newKey);
@@ -67,14 +132,31 @@ export function updateWithKey<T>(
       if (each.index !== i) {
         each.index = i;
       }
-      if (oldIdx < pi) {
-        const frag = createFragment();
-        loopMoveRootDOMToFrag(el, frag);
-        insertBefore($parent, frag, pe);
-      } else {
-        pi = oldIdx;
-        pe = getLastDOM(el).nextSibling;
+      if (permutation && !order && oldIdx !== i) {
+        // Without a state-preserving DOM move, keep the existing editing behavior.
+        if (typeof ($parent as Element).moveBefore === 'function' || !hasFocusedChild(comp))
+          order = [];
+        else permutation = false;
       }
+      if (order) order.push(oldIdx);
+      else placeForward(el, oldIdx);
+    }
+  }
+  if (order) {
+    const start = newLen - order.length;
+    // An ordered suffix is already in place. Its first DOM is the insertion anchor.
+    let end = newLen;
+    while (order.length && order[order.length - 1] === end - 1) {
+      order.pop();
+      end--;
+    }
+    const stable = stationaryRows(order);
+    let keep = stable.length - 1;
+    let anchor = end < newLen ? getFirstDOM(newRoots[end]) : getLastDOM(comp).nextSibling;
+    for (let i = end - 1; i >= start; i--) {
+      if (i - start === stable[keep]) keep--;
+      else moveRow(newRoots[i], $parent, anchor);
+      anchor = getFirstDOM(newRoots[i]);
     }
   }
   keys.forEach((index) => {

@@ -17,7 +17,7 @@ function appendRenderEach<T>(
   const each = vmMode ? vm({ data: item, index, key }) : { data: item, index, key };
   el[KEY_DATA] = each;
   roots.push(el);
-  return renderSlotFunction(el, itemRenderFn, each);
+  return renderSlotFunction(el, itemRenderFn, each, vmMode);
 }
 
 export function renderItems<T>(

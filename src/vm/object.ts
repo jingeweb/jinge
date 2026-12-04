@@ -6,6 +6,7 @@ import {
   VM_RAW,
   VM_WATCHERS,
   type ViewModel,
+  type ViewModelParents,
   addParent,
   removeParent,
   shouldBeVm,
@@ -88,43 +89,33 @@ export function propDeleteHandler(
   return true;
 }
 
-function ObjectProxyHandler(): ProxyHandler<any> {
-  let watchers: Set<Watcher>;
-  let parents: Map<PropertyPathItem, Set<ViewModel>>;
-  return {
-    get(target, prop) {
-      if (prop === VM_RAW) return target;
-      else if (prop === VM_PARENTS) {
-        return parents;
-      } else if (prop === VM_WATCHERS) {
-        return watchers;
-      } else if (isSymbol(prop)) {
-        return target[prop];
-      } else {
-        const val = target[prop];
-        if (!isObject(val)) return val;
-        const vm = GlobalViewModelWeakMap.get(val);
-        return vm ?? val;
-      }
-    },
-    set(target, prop, newValue, receiver) {
-      if (prop === VM_WATCHERS) {
-        watchers = newValue;
-      } else if (prop === VM_PARENTS) {
-        parents = newValue;
-      } else {
-        propSetHandler(receiver, target, prop, newValue);
-      }
-      return true;
-    },
-    deleteProperty(target, prop) {
-      return propDeleteHandler(GlobalViewModelWeakMap.get(target)!, target, prop);
-    },
-  };
+class ObjectProxyHandler implements ProxyHandler<AnyObj> {
+  watchers?: Set<Watcher>;
+  parents?: ViewModelParents;
+
+  get(target: AnyObj, prop: string | symbol) {
+    if (prop === VM_RAW) return target;
+    if (prop === VM_PARENTS) return this.parents;
+    if (prop === VM_WATCHERS) return this.watchers;
+    const value = target[prop];
+    if (isSymbol(prop) || !isObject(value)) return value;
+    return GlobalViewModelWeakMap.get(value) ?? value;
+  }
+
+  set(target: AnyObj, prop: string | symbol, value: any, receiver: ViewModel) {
+    if (prop === VM_WATCHERS) this.watchers = value;
+    else if (prop === VM_PARENTS) this.parents = value;
+    else propSetHandler(receiver, target, prop, value);
+    return true;
+  }
+
+  deleteProperty(target: AnyObj, prop: string | symbol) {
+    return propDeleteHandler(GlobalViewModelWeakMap.get(target)!, target, prop);
+  }
 }
 
 export function wrapViewModelObj(target: AnyObj) {
-  const viewModel = new Proxy(target, ObjectProxyHandler());
+  const viewModel = new Proxy(target, new ObjectProxyHandler()) as ViewModel;
   GlobalViewModelWeakMap.set(target, viewModel);
   for (const k in target) {
     wrapPropChildViewModel(viewModel, target[k], k);
