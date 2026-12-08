@@ -37,14 +37,14 @@ export type ViewModelArray<T extends object = AnyObj> = ViewModel<T[]> & ViewMod
 export type PropertyPathItem = string | number | symbol;
 
 export function isInnerObj<T extends object>(v: unknown): v is T {
-  if (v instanceof Node || v instanceof Error) return true;
+  if ((typeof Node !== 'undefined' && v instanceof Node) || v instanceof Error) return true;
   const clazz = (
     v as {
       constructor: unknown;
     }
   ).constructor;
   if (
-    clazz === OffscreenCanvas ||
+    (typeof OffscreenCanvas !== 'undefined' && clazz === OffscreenCanvas) ||
     clazz === RegExp ||
     clazz === Date ||
     clazz === Promise ||

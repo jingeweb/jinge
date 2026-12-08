@@ -31,6 +31,9 @@ Antd component library: [jinge-antd](https://jinge-antd.embjs.com/).
 - Developer-friendly
   - Comprehensive type checking and intelligent completion for component props and slots.
   - A compiler written in Rust for a smooth development experience.
+- SSR
+  - Experimental support for server-side rendering with jsdom and hydration in the browser. See the [SSR example](https://jingeweb.github.io/jinge-demos/ssr/).
+  - Recommended for static site generation (SSG). **Do not use this experimental feature in production.**
 
 ## Examples
 

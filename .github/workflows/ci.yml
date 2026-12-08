@@ -18,6 +18,7 @@ jobs:
     env:
       HUSKY: 0
       NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
+      PNPM_CONFIG_MINIMUM_RELEASE_AGE: '0'
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

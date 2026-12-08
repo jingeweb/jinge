@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { isHydrating, renderDocument, renderNode } from './render-nodes';
 import { isObject, isUndefined } from './type';
 
 function toText(v: unknown) {
@@ -14,29 +15,26 @@ export function setTextContent($ele: Node, v: unknown) {
 }
 
 export function createTextNode(text = ''): Text {
-  return document.createTextNode(text);
+  return renderNode('#text', () => renderDocument().createTextNode(text));
+}
+
+function childNode(value: Node | string) {
+  if (value && typeof value === 'object' && 'nodeType' in value) return value;
+  return renderDocument().createTextNode(value === undefined ? '' : (value as string));
 }
 
 export function createFragment(children?: (Node | string)[]): DocumentFragment {
-  const f = document.createDocumentFragment();
-  children?.forEach((n) => {
-    f.appendChild(n instanceof Node ? n : document.createTextNode(n as string));
-  });
-  return f;
+  const fragment = renderDocument().createDocumentFragment();
+  children?.forEach((node) => fragment.appendChild(childNode(node)));
+  return fragment;
 }
 
 export function createComment(cmt?: string) {
-  return document.createComment(cmt ?? '');
+  return renderNode('#comment', () => renderDocument().createComment(cmt ?? ''));
 }
 
 export function appendChildren($parent: Node, children: (Node | string)[]): void {
-  $parent.appendChild(
-    children.length > 1
-      ? createFragment(children)
-      : children[0] instanceof Node
-        ? children[0]
-        : createTextNode(children[0] as string),
-  );
+  $parent.appendChild(children.length > 1 ? createFragment(children) : childNode(children[0]));
 }
 
 export function replaceChildren($parent: Node, children: Node[], oldNode: Node): void {
@@ -77,7 +75,7 @@ function _createEl($el: Element, attrs?: Record<string, unknown>, children?: (No
       }
     }
   }
-  if (children?.length) appendChildren($el, children);
+  if (children?.length && !isHydrating()) appendChildren($el, children);
   return $el;
 }
 
@@ -86,7 +84,11 @@ export function createEleA(
   attrs: Record<string, unknown> | undefined,
   ...children: (Node | string)[]
 ) {
-  return _createEl(document.createElement(tag), attrs, children);
+  return _createEl(
+    renderNode(tag.toUpperCase(), () => renderDocument().createElement(tag)),
+    attrs,
+    children,
+  );
 }
 export function createEle(tag: string, ...children: (Node | string)[]) {
   return createEleA(tag, undefined, ...children);
@@ -96,7 +98,11 @@ export function createSVGEleA(
   attrs: Record<string, unknown> | undefined,
   ...children: Node[]
 ) {
-  return _createEl(document.createElementNS('http://www.w3.org/2000/svg', tag), attrs, children);
+  return _createEl(
+    renderNode(tag, () => renderDocument().createElementNS('http://www.w3.org/2000/svg', tag)),
+    attrs,
+    children,
+  );
 }
 export function createSVGEle(tag: string, ...children: Node[]) {
   return createSVGEleA(tag, undefined, ...children);

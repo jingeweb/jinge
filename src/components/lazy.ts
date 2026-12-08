@@ -119,7 +119,7 @@ export function lazy<T extends FC>(
   }
 
   // BEGIN_DROP_IN_PRODUCTION
-  const __HMR__ = window.__JINGE_HMR__;
+  const __HMR__ = globalThis.window?.__JINGE_HMR__;
   if (__HMR__) {
     // DymLazy 是动态生成的 Lazy 组件，每一个的 __hmrId__ 都应该是唯一的。
     __HMR__.registerFunctionComponent(DymLazy, `jinge::lazy::${dymIncId++}`);

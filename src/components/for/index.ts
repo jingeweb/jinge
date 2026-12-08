@@ -6,6 +6,7 @@ import {
   addUnmountFn,
 } from '../../core';
 import { type FC, type JNode, type WithChildren } from '../../jsx';
+import { createComment } from '../../util';
 import { destroyViewModelCore, innerWatchPath, isViewModel, vm } from '../../vm';
 import { type ForEach, KEY_DATA, KEY_INDEX, type KeyFn, type KeyMap } from './common';
 import { renderItems } from './render';
@@ -84,7 +85,7 @@ export function For<T>(props: ForProps<T> & WithChildren<ForSlot<T>>, host: Comp
   const itemRenderFn = props[DEFAULT_SLOT_NAME];
   const items = props.loop;
   if (!itemRenderFn || !items?.length) {
-    roots.push(document.createComment('empty'));
+    roots.push(createComment('empty'));
     return roots as Node[];
   }
   renderLen = items.length;
