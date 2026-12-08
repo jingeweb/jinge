@@ -31,6 +31,9 @@ Antd 组件库：[jinge-antd](https://jinge-antd.embjs.com/)。
 - 友好
   - 完美的类型约束和智能提示，包括组件的参数属性以及插槽传递。
   - 编译器使用 rust 编写，顺畅的研发体验。
+- SSR
+  - 支持实验性服务端渲染和注水（通过jsdom）。参看[SSR示例](https://jingeweb.github.io/jinge-demos/ssr/)
+  - 推荐用于静态站点生成（SSG），但**请勿在生产环境中使用这项实验性功能。**
 
 ## 示例
 

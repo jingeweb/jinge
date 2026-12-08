@@ -5,3 +5,4 @@ export * from './render_fns';
 export * from './watch';
 export * from './ref';
 export * from './hook';
+export * from './ssr';

@@ -9,7 +9,10 @@ declare global {
   }
 }
 
-if (isUndefined(window.setImmediate))
+// Node's native setImmediate returns an object; VM scheduling uses numeric cancellation handles.
+const scheduler: Partial<Pick<Window, 'queueMicrotask' | 'setImmediate' | 'clearImmediate'>> =
+  typeof window === 'undefined' ? { queueMicrotask } : window;
+if (isUndefined(scheduler.setImmediate))
   (function setImmediatePolyfill() {
     let nextHandle = 1; // Spec says greater than zero
     const tasksByHandle = new Map<number, () => void>();
@@ -28,22 +31,20 @@ if (isUndefined(window.setImmediate))
     function clearImmediateFallback(handle: number): void {
       tasksByHandle.delete(handle);
     }
-    (window as Window).clearImmediate = clearImmediateFallback;
-    if (!isUndefined(window.queueMicrotask)) {
+    scheduler.clearImmediate = clearImmediateFallback;
+    if (!isUndefined(scheduler.queueMicrotask)) {
       // 绝大部分现代浏览器都支持 queueMicrotask: https://caniuse.com/?search=queueMicrotask
-      (window as Window).setImmediate = function setImmediateFallback(callback: () => void) {
+      scheduler.setImmediate = function setImmediateFallback(callback: () => void) {
         const handle = nextHandle++;
         tasksByHandle.set(handle, callback);
-        window.queueMicrotask(() => {
+        scheduler.queueMicrotask!(() => {
           runIfPresent(handle);
         });
         return handle;
       };
     } else {
       const PREFIX = `setImmediate$${Date.now().toString(32)}${Math.floor(Math.random() * 0xffffff).toString(32)}$`;
-      (window as Window).setImmediate = function setImmediateFallback(
-        callback: () => void,
-      ): number {
+      scheduler.setImmediate = function setImmediateFallback(callback: () => void): number {
         const handle = nextHandle++;
         tasksByHandle.set(handle, callback);
 
@@ -59,5 +60,5 @@ if (isUndefined(window.setImmediate))
       });
     }
   })();
-export const setImmediate = window.setImmediate;
-export const clearImmediate = window.clearImmediate;
+export const setImmediate = scheduler.setImmediate!;
+export const clearImmediate = scheduler.clearImmediate!;

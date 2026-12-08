@@ -1,5 +1,6 @@
 import { type FC } from '../jsx';
 import { isUndefined, throwErr } from '../util';
+import { isServerRendering } from '../util/render-nodes';
 import { type PropertyPathItem, type WatchHandler, type WatchOptions, vmWatch } from '../vm';
 import { CONTEXT } from './common';
 import {
@@ -55,12 +56,12 @@ export function watch(vm: any, propOrPathOrHanlder: any, handlerOrOptions?: any,
 
 export function onMount(fn: () => (() => void) | void) {
   if (!componentHost) throwErr(MISS_KEY);
-  addMountFn(componentHost, fn);
+  if (!isServerRendering()) addMountFn(componentHost, fn);
 }
 
 export function onUnmount(fn: () => void) {
   if (!componentHost) throwErr(MISS_KEY);
-  addUnmountFn(componentHost, fn);
+  if (!isServerRendering()) addUnmountFn(componentHost, fn);
 }
 
 export function context<T>(key: string | symbol, value: T): void;

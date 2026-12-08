@@ -287,7 +287,7 @@ export function renderFunctionComponent<T extends FC>(
 
   // 渲染逻辑执行时，fc 有可能是内存中的旧版本，新版本通过 hmr 已经被更新，
   // 因此先通过 getLatestFunctionComponent 拿到最版本的组件。
-  const __HMR__ = window.__JINGE_HMR__;
+  const __HMR__ = globalThis.window?.__JINGE_HMR__;
   if (__HMR__) {
     fc = __HMR__.getLatestFunctionComponent(fc) as T;
     __HMR__.registerComponentInstance(fc, host, attrs, host[CONTEXT]);
